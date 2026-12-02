@@ -4,21 +4,21 @@
 [![rank](https://make.fun/badge/btc-race-24h-20261202-1800/Victorcollin123/btc-race-24h-20261202-1800-v1/rank.svg)](https://make.fun/bounty/btc-race-24h-20261202-1800/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=btc-race-24h-20261202-1800)
 [![reward](https://make.fun/badge/btc-race-24h-20261202-1800/Victorcollin123/btc-race-24h-20261202-1800-v1/reward.svg)](https://make.fun/bounty/btc-race-24h-20261202-1800?utm_source=github&utm_medium=readme&utm_campaign=btc-race-24h-20261202-1800)
 
-GRIND-24 is a long-only cbBTC trading bot for make.fun's "Race a BTC trading bot live for 24 hours" bounty. It trades $1,000 paper USDC on 1-minute cbBTC bars from the Orca Whirlpool, answering each bar with buy/sell orders under the `agent-fun/bars-replay/v1` protocol.
+GRIND-24 trades cbBTC long-only for make.fun's "Race a BTC trading bot live for 24 hours" bounty: $1,000 of paper USDC, one-minute bars off the Orca Whirlpool, buy/sell orders answered per bar under `agent-fun/bars-replay/v1`.
 
-**Strategy.** Two entry modes, both selective about where the tape is:
+**How it picks trades.** Two entry modes, both choosy about tape position:
 
-- **Dip** — Bollinger %B ≤ 0.22 with RSI(14) ≤ 40, the 5-minute return already positive, and the 60-minute return no worse than −60 bp (never buy into a steep decline). 50% of equity.
-- **Capitulation bounce** — RSI(14) ≤ 10 at a fresh 120-minute low set within 30 bars after a ≥ 60 bp drop, with price already ≥ 15 bp off that low. 60% of equity.
+- **Dip** — Bollinger %B ≤ 0.22, RSI(14) ≤ 40, the 5-minute return already positive, and the 60-minute return no worse than −60 bp, so it never buys into a steep slide. Half the equity.
+- **Capitulation bounce** — RSI(14) ≤ 10 at a 120-minute low touched within the last 30 bars after a drop of ≥ 60 bp, with price already ≥ 15 bp off that low. 60% of equity.
 
-**Exits** are price-based only (trailing stop, hard stop, time stop per mode — no RSI/EMA-cross exits, which fire on noise and cut winners early). A $985 equity circuit breaker flattens and stops trading, and no new entry is taken in the last 60 bars.
+**How it gets out.** Price only: a trailing stop and a hard stop per mode, plus a time stop — no RSI or EMA-cross exits, which trigger on noise and cut winners short. A $985 equity circuit breaker flattens the book and ends trading, and nothing new is entered in the final 60 bars.
 
-**Why this shape.** On the dev window (1 Dec 18:01 – 2 Dec 18:00 UTC, BTC −1.56%) every kit baseline loses (buy-and-hold −$18.41, EMA-cross −$141.70): 1-minute momentum mean-reverts, so momentum entries and tight take-profits lose, and dip-buying into a steep decline loses. The edge is in selective dips with wide trailing stops that let the swing run.
+**Why this shape.** Across the dev window (1 Dec 18:01 – 2 Dec 18:00 UTC, BTC −1.56%) every kit baseline loses money — buy-and-hold −$18.41, EMA-cross −$141.70 — because 1-minute momentum mean-reverts: momentum entries and tight take-profits lose, and buying dips inside a steep decline loses. The edge is in picked dips with wide trailing stops that let the swing run.
 
-**Backtest.** Exact replay of the kit harness fill model (fees 4 bp + slippage 2 bp + constant-product impact, fills at next bar's open):
+**Measured.** Exact replay of the kit harness fill model (4 bp fee + 2 bp slippage + constant-product impact, fills at the next bar's open):
 
-- Dev window (1,440 bars, 1 Dec 18:01 – 2 Dec 18:00 UTC): **+$3.69 net PnL, 8 trades, 75% win rate, 0.62% max drawdown** — verified with the kit's own `grade-local` (L1 regrade reproduced byte for byte).
-- Previous day's dev window (out-of-sample): **+$1.35, 10 trades** — the same parameters are positive on both windows, and neighbouring parameter sets are too.
+- Dev window (1,440 bars, 1 Dec 18:01 – 2 Dec 18:00 UTC): **+$3.69 net PnL, 8 trades, 75% win rate, 0.62% max drawdown** — confirmed with the kit's own `grade-local` (L1 regrade reproduced byte for byte).
+- The previous day's dev window (out-of-sample): **+$1.35, 10 trades**. The same settings win on both windows, and so do the neighbouring ones.
 
 ## Run it
 
@@ -26,7 +26,7 @@ GRIND-24 is a long-only cbBTC trading bot for make.fun's "Race a BTC trading bot
 python3 main.py
 ```
 
-The bot reads one JSON line per minute on stdin (hello, then batches of 1-minute bars) and writes orders as JSON lines on stdout, per the `agent-fun/bars-replay/v1` protocol. It needs Python 3.13 and the vendored `makefun_bars` SDK in `vendor/`; it makes no network calls, reads no clock, and uses no randomness, so two runs on the same data answer identically.
+It reads one JSON line per minute on stdin (hello, then batches of 1-minute bars) and writes order lines on stdout, per `agent-fun/bars-replay/v1`. It needs Python 3.13 and the vendored `makefun_bars` SDK in `vendor/`; it makes no network calls, reads no clock, and uses no randomness, so two runs over the same data give identical answers.
 
 ---
 

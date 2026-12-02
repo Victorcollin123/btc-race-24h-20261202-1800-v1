@@ -1,51 +1,51 @@
-"""GRIND-24: a multi-signal long-only cbBTC race bot for make.fun's
+"""GRIND-24: a selective long-only cbBTC bot for make.fun's
 "Race a BTC trading bot live for 24 hours" (btc-race-24h-20261202-1800).
 
-Protocol: agent-fun/bars-replay/v1, one JSON line per minute (1-minute bars of
-cbBTC/USDC from the Orca Whirlpool), $1,000 paper USDC, long only, orders
-decided on bar k fill at bar k+1's open. A full-size round trip costs about
-23-26 bps (4 bps fee + 2 bps slippage + ~6-11 bps price impact per leg), so
-every trade must expect a move clearly larger than that.
+The bot speaks agent-fun/bars-replay/v1: one JSON line per minute, a
+1-minute cbBTC/USDC bar from the Orca Whirlpool, $1,000 of paper USDC,
+long only. An order decided on bar k fills at bar k+1's open. A full
+round trip costs roughly 23-26 bps (4 bps fee, 2 bps slippage, ~6-11 bps
+of price impact a leg), so a trade has to expect a move well past that.
 
-What the data says (dev window 1 Dec 18:01 - 2 Dec 18:00 UTC, BTC -1.56% with
-nine 47-161 bp up-swings; every kit baseline loses on it, buy-and-hold
--$18.41, EMA-cross -$141.70): 1-minute momentum mean-reverts, so momentum
-entries and tight take-profits lose, and dip-buying into a steep decline
-loses. The edge is in selective dips: buy only when price is far below its
-20-minute mean (%B low) with RSI oversold and the tape already turning up,
-never into a 60-minute fall steeper than -60 bp, plus a capitulation mode
-that buys a fresh 120-minute low bouncing after a real drop. Winners are
-held up to 120 bars behind a wide trailing stop so the swing can run; losers
-are cut by the same trailing stop or a hard stop. Exits are price-based only
-- no RSI or EMA-cross exits, which fire on noise and cut winners early.
+Read of the dev window (1 Dec 18:01 - 2 Dec 18:00 UTC: BTC -1.56%,
+nine 47-161 bp up-swings, every kit baseline underwater, buy-and-hold
+-$18.41 and EMA-cross -$141.70): 1-minute momentum mean-reverts, so
+momentum entries and tight take-profits lose, and buying a dip inside a
+steep slide loses. The edge is in picked dips: buy only far below the
+20-minute mean with RSI oversold and the tape already turning up, never
+while the 60-minute fall is steeper than -60 bp, plus a capitulation
+mode that buys a fresh 120-minute low bouncing after a genuine drop.
+Winners ride up to 120 bars behind a wide trailing stop; losers are cut
+by that stop or a hard stop. Exits look at price only: RSI or EMA-cross
+exits fire on noise and cut winners short.
 
-Strategy (closes only; no clock, no randomness, no network, so two runs on
-the same data answer identically):
+How it trades (closes only; no clock, no randomness, no network, so the
+same data always gives the same answers):
 
-  Entries (flat only, 3-bar cooldown after every exit):
-  * DIP: Bollinger %B <= 0.22 and RSI(14) <= 40 and 5-minute return > 0 and
-    60-minute return >= -60 bp; 50% of equity.
-  * CAPITULATION: RSI(14) <= 10 and the 120-minute low was set within the
-    last 30 bars after a drop of >= 60 bp from the 120-minute high, and price
-    has bounced >= 15 bp above that low; 60% of equity.
+  Entries (flat only, 3-bar pause after each exit):
+  * DIP: Bollinger %B at most 0.22, RSI(14) at most 40, 5-minute return
+    above zero, 60-minute return no worse than -60 bp; half the equity.
+  * CAPITULATION: RSI(14) at most 10, the 120-minute low touched within
+    the last 30 bars after a drop of at least 60 bp from the 120-minute
+    high, and price already 15 bp or more above that low; 60% of equity.
 
   Exits (long only, per entry mode):
-  * DIP: trailing stop -60 bp from the peak close, hard stop -50 bp vs cost,
-    time stop 120 bars.
-  * CAPITULATION: trailing stop -45 bp, hard stop -50 bp, time stop 180 bars.
+  * DIP: trailing stop 60 bp under the peak close, hard stop 50 bp under
+    cost, time stop 120 bars.
+  * CAPITULATION: trailing stop 45 bp, hard stop 50 bp, time stop 180 bars.
 
-  Risk: an equity circuit breaker at $985 flattens and stops new entries for
-  the rest of the window; no new entry in the last 60 bars (orders decided
-  on the last batch are rejected anyway, and a late entry has no time to
-  recover its costs).
+  Risk: an equity circuit breaker at $985 flattens the book and blocks
+  new entries for the rest of the window; nothing is entered in the last
+  60 bars (an order decided on the final batch is rejected anyway, and a
+  late entry has no time to earn back its costs).
 
-  Backtest (exact replay of the kit harness fill model, confirmed against
+  Measured (exact replay of the kit harness fill model, confirmed with
   the kit's own grade-local on this bot): dev window +$3.69 (8 trades,
   0.62% max drawdown, kit grade-local net PnL 3.686618 USDC, L1 regrade
   reproduced byte for byte); the previous day's dev window +$1.35 (10
-  trades). Both windows positive with the same parameters, and the three
-  neighbouring parameter sets are positive on both windows too, so the
-  result is not a single lucky point.
+  trades). Positive on both windows with the same settings, and the three
+  neighbouring settings are positive on both windows too, so this is not
+  one lucky point.
 """
 
 import os
@@ -57,202 +57,201 @@ import makefun_bars
 
 SYMBOL = "CBBTC"
 
-# --- tuning constants (bps unless noted) -----------------------------------
-RSI_LEN = 14
-BB_LEN = 20
-BB_MULT = 2.0
-ROLL_LEN = 120          # rolling low/high window for the capitulation mode
+# --- settings (basis points unless noted) ----------------------------------
+RSI_N = 14
+BAND_N = 20
+BAND_K = 2.0
+WINDOW = 120               # rolling low/high span for the capitulation mode
 
-# Mode A: selective dip
-DIP_PCTB_MAX = 0.22     # far below the 20-minute mean
-DIP_RSI_MAX = 40
-DIP_MIN_RET60_BPS = -60  # never buy into a steep 60-minute decline
-DIP_SIZE = 0.50
-DIP_TRAIL_BPS = 60
-DIP_STOP_BPS = 50
-DIP_MAX_HOLD_BARS = 120
+# Dip mode: far below the mean, oversold, turning up, not in a steep slide
+DIP_PCTB = 0.22
+DIP_RSI = 40
+DIP_RET60_MIN = -60
+DIP_FRAC = 0.50
+DIP_TRAIL = 60
+DIP_STOP = 50
+DIP_HOLD = 120
 
-# Mode B: capitulation bounce off a fresh low
-CAP_RSI_MAX = 10
-CAP_LOW_FRESH_BARS = 30
-CAP_BOUNCE_BPS = 15
-CAP_MIN_DROP_BPS = 60
-CAP_SIZE = 0.60
-CAP_TRAIL_BPS = 45
-CAP_STOP_BPS = 50
-CAP_MAX_HOLD_BARS = 180
+# Capitulation mode: RSI crushed, fresh low after a real drop, already bouncing
+CAP_RSI = 10
+CAP_FRESH = 30
+CAP_BOUNCE = 15
+CAP_DROP = 60
+CAP_FRAC = 0.60
+CAP_TRAIL = 45
+CAP_STOP = 50
+CAP_HOLD = 180
 
-COOLDOWN_BARS = 3
-CIRCUIT_BREAKER_USDC = 985.0
-NO_ENTRY_AFTER_SEQ = 1379  # last 60 bars of a 1440-bar window
-MAX_SLIPPAGE_BPS = 150
+COOLDOWN = 3
+BREAKER_USDC = 985.0
+LAST_ENTRY_SEQ = 1379      # last 60 bars of a 1440-bar window stay flat
+SLIP_BPS = 150
 
 
-class Bot:
+class Grind24:
     def __init__(self):
-        self.closes = []          # closes in price-scale units (int)
-        self.gains = []           # per-bar gains, for incremental RSI
-        self.losses = []          # per-bar losses, for incremental RSI
-        self.entry_close = None   # close at the decision bar of the entry
-        self.entry_cost_px = None  # cost per unit from the filled position
-        self.peak_close = None    # highest close since entry
-        self.held_bars = 0
-        self.cooldown_until = -1
-        self.mode = None          # "A" (dip) or "B" (capitulation)
-        self.broken = False       # circuit breaker tripped
+        self.px = []             # closes, price-scale ints
+        self.ups = []            # per-bar rises, for the RSI
+        self.downs = []          # per-bar falls, for the RSI
+        self.in_px = None        # close on the bar the entry was decided
+        self.in_cost = None      # cost per unit of the filled position
+        self.hi_px = None        # highest close since the entry
+        self.bars_held = 0
+        self.cool_until = -1
+        self.kind = None         # "dip" or "cap"
+        self.dead = False        # circuit breaker tripped
 
-    # -- indicators ---------------------------------------------------------
-    def _rsi(self, n=RSI_LEN):
-        if len(self.gains) < n:
-            return 50.0
-        gains = sum(self.gains[-n:])
-        losses = sum(self.losses[-n:])
-        if losses == 0:
-            return 100.0 if gains > 0 else 50.0
-        rs = gains / losses
-        return 100.0 - 100.0 / (1.0 + rs)
-
-    def _bollinger(self, n=BB_LEN, mult=BB_MULT):
-        w = self.closes[-n:]
-        mean = sum(w) / n
-        var = sum((c - mean) ** 2 for c in w) / n
-        sd = var ** 0.5
-        return mean, mean + mult * sd, mean - mult * sd
-
-    def _pctb(self):
-        _mean, up, lo = self._bollinger()
-        if up == lo:
-            return 0.5
-        return (self.closes[-1] - lo) / (up - lo)
-
-    def _ret_bps(self, k):
-        if len(self.closes) <= k:
+    # -- readouts -----------------------------------------------------------
+    def _move(self, k):
+        if len(self.px) <= k:
             return 0.0
-        return 10000.0 * (self.closes[-1] / self.closes[-1 - k] - 1.0)
+        return 10000.0 * (self.px[-1] / self.px[-1 - k] - 1.0)
 
-    # -- main decision ------------------------------------------------------
+    def _rsi_now(self, n=RSI_N):
+        if len(self.ups) < n:
+            return 50.0
+        up = sum(self.ups[-n:])
+        down = sum(self.downs[-n:])
+        if down == 0:
+            return 100.0 if up > 0 else 50.0
+        return 100.0 - 100.0 / (1.0 + up / down)
+
+    def _bands(self, n=BAND_N, k=BAND_K):
+        w = self.px[-n:]
+        mean = sum(w) / n
+        sd = (sum((c - mean) ** 2 for c in w) / n) ** 0.5
+        return mean, mean + k * sd, mean - k * sd
+
+    def _pct_b(self):
+        _mean, top, bot = self._bands()
+        if top == bot:
+            return 0.5
+        return (self.px[-1] - bot) / (top - bot)
+
+    # -- one batch ----------------------------------------------------------
     def on_batch(self, state, batch):
         fresh = any(b.get("symbol") == SYMBOL for b in batch.get("bars", []))
         close = state.close(SYMBOL)
         if close is None:
             return []
         if fresh:
-            if self.closes:
-                d = close - self.closes[-1]
-                self.gains.append(d if d > 0 else 0)
-                self.losses.append(-d if d < 0 else 0)
-            self.closes.append(close)
+            if self.px:
+                d = close - self.px[-1]
+                self.ups.append(d if d > 0 else 0)
+                self.downs.append(-d if d < 0 else 0)
+            self.px.append(close)
 
-        # equity circuit breaker: flatten once, then never trade again
+        # Circuit breaker: once equity slips under $985, flatten and stop.
         equity_usdc = state.equity / 1_000_000.0
-        if equity_usdc < CIRCUIT_BREAKER_USDC:
-            self.broken = True
+        if equity_usdc < BREAKER_USDC:
+            self.dead = True
         holding = state.positions.get(SYMBOL)
-        if self.broken:
+        if self.dead:
             if holding is not None:
                 return [{"side": "sell", "symbol": SYMBOL, "qty": holding.qty,
-                         "max_slippage_bps": MAX_SLIPPAGE_BPS}]
+                         "max_slippage_bps": SLIP_BPS}]
             return []
 
         if not fresh:
-            return []  # no new bar: decide nothing on stale data
+            return []  # stale bar: decide nothing
 
-        if len(self.closes) < ROLL_LEN + 1:
+        if len(self.px) < WINDOW + 1:
             return []
 
-        # track the open position (a fill lands in the next batch's account)
+        # Follow the open position (a fill shows up in the next batch).
         if holding is not None:
-            if self.entry_close is None:
-                self.entry_close = close
-                self.peak_close = close
-                self.held_bars = 0
+            if self.in_px is None:
+                self.in_px = close
+                self.hi_px = close
+                self.bars_held = 0
             else:
-                self.held_bars += 1
-                if close > self.peak_close:
-                    self.peak_close = close
+                self.bars_held += 1
+                if close > self.hi_px:
+                    self.hi_px = close
             cost_px = (holding.cost * 10 ** (8 + 5) // (holding.qty * 10 ** 6)
                        if holding.qty else None)
             if cost_px:
-                self.entry_cost_px = cost_px
+                self.in_cost = cost_px
 
         if holding is not None:
-            return self._exit_orders(state, holding, close)
-        return self._entry_orders(state, close)
+            return self._exits(state, holding, close)
+        return self._entries(state, close)
 
-    def _exit_orders(self, state, holding, close):
-        ref = self.entry_cost_px if self.entry_cost_px else self.entry_close
-        gain_bps = 10000.0 * (close / ref - 1.0) if ref else 0.0
-        peak = self.peak_close if self.peak_close else close
-        trail_bps = 10000.0 * (close / peak - 1.0) if peak else 0.0
-        if self.mode == "B":
-            trail, stop, hold = CAP_TRAIL_BPS, CAP_STOP_BPS, CAP_MAX_HOLD_BARS
+    def _exits(self, state, holding, close):
+        ref = self.in_cost if self.in_cost else self.in_px
+        gain = 10000.0 * (close / ref - 1.0) if ref else 0.0
+        peak = self.hi_px if self.hi_px else close
+        trail = 10000.0 * (close / peak - 1.0) if peak else 0.0
+        if self.kind == "cap":
+            trail_lim, stop, hold = CAP_TRAIL, CAP_STOP, CAP_HOLD
         else:
-            trail, stop, hold = DIP_TRAIL_BPS, DIP_STOP_BPS, DIP_MAX_HOLD_BARS
-        sell = (gain_bps <= -stop or trail_bps <= -trail
-                or self.held_bars >= hold)
-        if sell:
-            self.entry_close = None
-            self.entry_cost_px = None
-            self.peak_close = None
-            self.held_bars = 0
-            self.mode = None
-            self.cooldown_until = state.seq + COOLDOWN_BARS
+            trail_lim, stop, hold = DIP_TRAIL, DIP_STOP, DIP_HOLD
+        if gain <= -stop or trail <= -trail_lim or self.bars_held >= hold:
+            self.in_px = None
+            self.in_cost = None
+            self.hi_px = None
+            self.bars_held = 0
+            self.kind = None
+            self.cool_until = state.seq + COOLDOWN
             return [{"side": "sell", "symbol": SYMBOL, "qty": holding.qty,
-                     "max_slippage_bps": MAX_SLIPPAGE_BPS}]
+                     "max_slippage_bps": SLIP_BPS}]
         return []
 
-    def _entry_orders(self, state, close):
-        if state.seq > NO_ENTRY_AFTER_SEQ:
+    def _size_order(self, state, frac):
+        """Notional for a buy of ``frac`` of cash, capped by the weight room;
+        None when it falls under the 1 USDC minimum."""
+        room = state.weight_room(SYMBOL)
+        notional = min(int(state.cash * frac), room)
+        return notional if notional >= 1_000_000 else None
+
+    def _entries(self, state, close):
+        if state.seq > LAST_ENTRY_SEQ:
             return []
-        if state.seq <= self.cooldown_until:
+        if state.seq <= self.cool_until:
             return []
         if state.warming_up:
             return []
 
-        rsi = self._rsi()
-        pctb = self._pctb()
-        ret5 = self._ret_bps(5)
-        ret60 = self._ret_bps(60)
+        rsi = self._rsi_now()
+        pctb = self._pct_b()
+        ret5 = self._move(5)
+        ret60 = self._move(60)
 
-        mode = None
-        size_frac = 0.0
-        # A. selective dip: far below the mean, oversold, turning up, and
-        #    not in a steep 60-minute decline
-        if (pctb <= DIP_PCTB_MAX and rsi <= DIP_RSI_MAX and ret5 > 0
-                and ret60 >= DIP_MIN_RET60_BPS):
-            mode, size_frac = "A", DIP_SIZE
+        kind = None
+        frac = 0.0
+        # Dip: far below the mean, oversold, turning up, no steep slide.
+        if (pctb <= DIP_PCTB and rsi <= DIP_RSI and ret5 > 0
+                and ret60 >= DIP_RET60_MIN):
+            kind, frac = "dip", DIP_FRAC
         else:
-            # B. capitulation bounce: RSI crushed, fresh 120-minute low set
-            #    after a real drop, price already bouncing off it
-            w = self.closes[-ROLL_LEN:]
-            roll_lo = min(w)
-            roll_hi = max(w)
-            # age of the most recent bar at the rolling low
-            lo_age = self.closes[::-1].index(roll_lo)
-            off_low_bps = 10000.0 * (close / roll_lo - 1.0)
-            drop_bps = 10000.0 * (roll_lo / roll_hi - 1.0)
-            if (rsi <= CAP_RSI_MAX and lo_age <= CAP_LOW_FRESH_BARS
-                    and off_low_bps >= CAP_BOUNCE_BPS
-                    and drop_bps <= -CAP_MIN_DROP_BPS):
-                mode, size_frac = "B", CAP_SIZE
+            # Capitulation: crushed RSI, fresh 120-minute low after a real
+            # drop, price already bouncing off it.
+            w = self.px[-WINDOW:]
+            lo = min(w)
+            hi = max(w)
+            # bars since the rolling low was last touched
+            lo_age = self.px[::-1].index(lo)
+            off_low = 10000.0 * (close / lo - 1.0)
+            drop = 10000.0 * (lo / hi - 1.0)
+            if (rsi <= CAP_RSI and lo_age <= CAP_FRESH
+                    and off_low >= CAP_BOUNCE and drop <= -CAP_DROP):
+                kind, frac = "cap", CAP_FRAC
 
-        if mode is None:
+        if kind is None:
             return []
-        room = state.weight_room(SYMBOL)
-        notional = int(state.cash * size_frac)
-        notional = min(notional, room)
-        if notional < 1_000_000:  # below the 1 USDC minimum
+        notional = self._size_order(state, frac)
+        if notional is None:
             return []
-        self.entry_close = close
-        self.peak_close = close
-        self.held_bars = 0
-        self.mode = mode
+        self.in_px = close
+        self.hi_px = close
+        self.bars_held = 0
+        self.kind = kind
         return [{"side": "buy", "symbol": SYMBOL,
                  "notional_quote_units": notional,
-                 "max_slippage_bps": MAX_SLIPPAGE_BPS}]
+                 "max_slippage_bps": SLIP_BPS}]
 
 
-_BOT = Bot()
+_BOT = Grind24()
 
 
 def on_batch(state, batch):
@@ -261,7 +260,7 @@ def on_batch(state, batch):
 
 def on_hello(state):
     global _BOT
-    _BOT = Bot()
+    _BOT = Grind24()
 
 
 if __name__ == "__main__":
